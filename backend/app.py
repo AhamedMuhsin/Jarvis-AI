@@ -2,10 +2,12 @@ import logging
 import os
 from datetime import date
 from typing import Literal
+import time
+from collections import defaultdict, deque
 
 import openai
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -17,10 +19,23 @@ client = openai.OpenAI(
 )
 MODEL = os.environ["LLM_MODEL"]
 
+hits = defaultdict(deque)
+
+
+def allow(key: str, limit: int) -> bool:
+    now = time.time()
+    q = hits[key]
+    while q and now - q[0] > 60:
+        q.popleft()
+    if len(q) >= limit:
+        return False
+    q.append(now)
+    return True
+
 app = FastAPI(title="Jarvis AI")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # we'll limit this at deploy time
+    allow_origins=[os.getenv("ALLOWED_ORIGIN", "http://localhost:5173")],  # we'll limit this at deploy time
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -42,7 +57,10 @@ def health():
 
 
 @app.post("/api/chat")
-def chat(body: ChatRequest):
+def chat(body: ChatRequest, request: Request):
+    ip = request.headers.get("x-forwarded-for", request.client.host).split(",")[0].strip()
+    if not (allow(ip, 5) and allow("all", 15)):
+        raise HTTPException(429, "Too many messages. Wait a minute and try again.")
     system = (
         "You are Jarvis, a friendly daily-life assistant. "
         f"Keep answers short and practical. Today is {date.today()}."
